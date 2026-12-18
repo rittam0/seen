@@ -1,3 +1,4 @@
+from heapq import heappush, heapreplace
 import re
 import time
 import numpy as np
@@ -7,6 +8,31 @@ from .storage import public
 
 faiss.omp_set_num_threads(2)
 STOP = set('that the a an i saw had before after opened reading about with of for to in on it something was my'.split())
+
+
+CANDIDATE_LIMIT = 200
+FILTERED_BATCH_SIZE = 256
+
+
+def filtered_dense_scores(db, bounds, vector):
+    """Find the exact top candidates in the date window without loading it all."""
+    rows = db.execute(
+        """SELECT event_id, text_embedding FROM events
+           WHERE text_embedding IS NOT NULL AND timestamp >= ? AND timestamp < ?""",
+        bounds,
+    )
+    best = []
+    while batch := rows.fetchmany(FILTERED_BATCH_SIZE):
+        matrix = np.stack([
+            np.frombuffer(row['text_embedding'], dtype=np.float32) for row in batch
+        ])
+        for row, cosine in zip(batch, matrix @ vector):
+            candidate = (max(0.0, float(cosine)), row['event_id'])
+            if len(best) < CANDIDATE_LIMIT:
+                heappush(best, candidate)
+            elif candidate > best[0]:
+                heapreplace(best, candidate)
+    return {event_id: score for score, event_id in best}
 
 
 class Search:
@@ -94,18 +120,12 @@ class Search:
                         lex = {r['event_id']: -r['rank'] / maximum for r in rows}
                     if vector is not None:
                         if bounds:
-                            # Exact cosine over the filtered subset avoids losing temporal matches
-                            # when the global ANN top-k falls outside the requested date range.
-                            rows = db.execute('SELECT event_id,text_embedding FROM events e WHERE text_embedding IS NOT NULL' + clause, bounds).fetchall()
-                            if rows:
-                                matrix = np.stack([np.frombuffer(r['text_embedding'], dtype=np.float32) for r in rows])
-                                scores = matrix @ vector
-                                top = np.argsort(-scores)[:200]
-                                dense = {rows[i]['event_id']: float(max(0, scores[i])) for i in top}
+                            # A global ANN search could miss every match in the date window.
+                            dense = filtered_dense_scores(db, bounds, vector)
                         else:
                             self.sync()
                             if self.index.ntotal:
-                                scores, ids = self.index.search(vector.reshape(1, -1), min(200, self.index.ntotal))
+                                scores, ids = self.index.search(vector.reshape(1, -1), min(CANDIDATE_LIMIT, self.index.ntotal))
                                 dense = {int(i): float(max(0, s)) for i, s in zip(ids[0], scores[0]) if i >= 0}
                     candidates = set(lex) | set(dense)
                     def score(i):
