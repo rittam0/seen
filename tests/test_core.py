@@ -84,6 +84,34 @@ def test_temporal_filter_all_methods(memory):
         assert [r['event_id'] for r in result['results']]==[1]
 
 
+
+def test_date_filtered_api_ranks_across_batches(memory, monkeypatch):
+    store, embed = memory
+    from datetime import timedelta
+
+    now = datetime.now()
+    yesterday = (now - timedelta(days=1)).replace(hour=12).timestamp()
+    vector = embed.encode(['database'])[0].tobytes()
+    monkeypatch.setattr('seen.retrieval.FILTERED_BATCH_SIZE', 2)
+    monkeypatch.setattr('seen.retrieval.CANDIDATE_LIMIT', 3)
+
+    # The best matches arrive in later batches, and an equally good match is
+    # outside the date window. Ties inside the window favor newer event IDs.
+    for i in range(4):
+        store.add(yesterday, 'editor.exe', str(i), 'none.jpg', 'paper',
+                  embed.encode(['paper'])[0].tobytes())
+    expected = [
+        store.add(yesterday, 'editor.exe', 'repo', 'none.jpg', 'database', vector)
+        for _ in range(5)
+    ]
+    store.add(now.timestamp(), 'editor.exe', 'today', 'none.jpg', 'database', vector)
+
+    with TestClient(create_app(store.root, embed)) as client:
+        result = client.get('/api/search', params={'q': 'database yesterday', 'mode': 'dense'})
+    assert result.status_code == 200
+    assert [row['event_id'] for row in result.json()['results']] == expected[-3:][::-1]
+
+
 def test_change_detection():
     detector=ChangeDetector()
     image=Image.new('RGB',(200,100),'white')
