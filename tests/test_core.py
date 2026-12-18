@@ -189,3 +189,33 @@ def test_rebuild_valid_but_incompatible_index(memory, kind):
     assert search.index.d == embed.dimension
     assert search.index.metric_type == faiss.METRIC_INNER_PRODUCT
     assert set(faiss.vector_to_array(search.index.id_map)) == {1, 2, 3}
+
+
+def test_warm_sync_does_not_read_embedding_blobs(memory, monkeypatch):
+    from contextlib import contextmanager
+
+    store, embed = memory
+    search = Search(store, embed)
+    search.query("database", "dense")
+    original_connect = store.connect
+    statements = []
+
+    @contextmanager
+    def traced_connect():
+        with original_connect() as db:
+            db.set_trace_callback(statements.append)
+            yield db
+
+    monkeypatch.setattr(store, "connect", traced_connect)
+    with store.lock:
+        search.sync()
+    assert not any("SELECT event_id,text_embedding" in stmt for stmt in statements)
+    store.add(time.time(), "code", "new", "none.jpg", "new database",
+              embed.encode(["database"])[0].tobytes())
+    statements.clear()
+    with store.lock:
+        search.sync()
+    assert search.index.ntotal == 4
+    reads = [stmt for stmt in statements if "SELECT event_id,text_embedding" in stmt]
+    assert len(reads) == 1
+    assert "IN (4)" in reads[0]
