@@ -23,9 +23,16 @@ class Search:
             path = self.store.root / 'vectors.faiss'
             if path.exists():
                 try:
-                    self.index = faiss.read_index(str(path))
+                    candidate = faiss.read_index(str(path))
+                    # A valid FAISS file may still be incompatible with this store.
+                    if (isinstance(candidate, faiss.IndexIDMap2)
+                            and candidate.d == self.embedder.dimension
+                            and candidate.metric_type == faiss.METRIC_INNER_PRODUCT):
+                        mapped_ids = faiss.vector_to_array(candidate.id_map)
+                        if len(set(mapped_ids.tolist())) == candidate.ntotal:
+                            self.index = candidate
                 except RuntimeError:
-                    pass
+                    pass  # Rebuild from SQLite below.
             self.generation = generation
         with self.store.connect() as db:
             rows = db.execute("SELECT event_id,text_embedding FROM events WHERE text_embedding IS NOT NULL ORDER BY event_id").fetchall()
