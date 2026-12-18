@@ -163,3 +163,29 @@ def test_model_failure_is_explicit(memory):
     assert result['warning']
     assert result['results'][0]['event_id']==1
     assert Search(store,embed).query('database','dense')['results']==[]
+
+
+@pytest.mark.parametrize("kind", ["plain", "wrong_dimension", "duplicate_ids", "wrong_metric"])
+def test_rebuild_valid_but_incompatible_index(memory, kind):
+    import faiss
+
+    store, embed = memory
+    if kind == "plain":
+        index = faiss.IndexFlatIP(embed.dimension)
+    elif kind == "wrong_dimension":
+        index = faiss.IndexIDMap2(faiss.IndexFlatIP(embed.dimension + 1))
+    elif kind == "wrong_metric":
+        index = faiss.IndexIDMap2(faiss.IndexFlatL2(embed.dimension))
+    else:
+        index = faiss.IndexIDMap2(faiss.IndexFlatIP(embed.dimension))
+        vector = embed.encode(["database"])
+        index.add_with_ids(np.concatenate([vector, vector]), np.array([1, 1], dtype=np.int64))
+    faiss.write_index(index, str(store.root / "vectors.faiss"))
+
+    search = Search(store, embed)
+    result = search.query("database", "dense")
+    assert result["results"][0]["event_id"] == 1
+    assert search.index.ntotal == 3
+    assert search.index.d == embed.dimension
+    assert search.index.metric_type == faiss.METRIC_INNER_PRODUCT
+    assert set(faiss.vector_to_array(search.index.id_map)) == {1, 2, 3}
