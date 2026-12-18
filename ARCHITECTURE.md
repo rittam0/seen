@@ -65,3 +65,11 @@ The server binds `127.0.0.1`. Host validation rejects DNS-rebinding hostnames; c
 - FastAPI/Uvicorn: a lightweight loopback API with static browser UI.
 
 No image embeddings, learned personalization, clue-reliability models, contradiction handling, or research extensions are implemented.
+
+## Incremental vector reconciliation
+
+SQLite remains authoritative. The search process compares persisted event IDs with
+FAISS IDs on each unfiltered semantic search. An unchanged index needs no
+embedding BLOB reads; missing vectors are fetched in batches of at most 500.
+A deleted or incompatible index is rebuilt from the database. The ID comparison
+still scales linearly with history size; this is not a constant-time sync.

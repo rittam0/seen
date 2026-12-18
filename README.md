@@ -21,7 +21,8 @@ Capture → detect visual changes → extract text → store locally → search 
 The Windows worker samples the foreground window every 1–3 seconds, skips excluded
 apps and unchanged frames, and uses a four-frame queue for OCR/indexing. Screenshots,
 timestamps, app names, window titles and OCR text are persisted in SQLite with FTS5
-BM25. Search supports keywords, local MiniLM text embeddings with FAISS HNSW, or a
+BM25. The persistent vector index reconciles event IDs with SQLite and loads only
+missing embedding vectors in bounded batches. Search supports keywords, local MiniLM text embeddings with FAISS HNSW, or a
 weighted hybrid, plus explicit calendar filters. The browser UI runs on loopback
 FastAPI and provides screenshot details, timeline, pause, exclusions and deletion.
 [Architecture](ARCHITECTURE.md) explains queue bounds, recovery and privacy checks.

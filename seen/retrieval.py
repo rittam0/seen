@@ -35,8 +35,9 @@ class Search:
                     pass  # Rebuild from SQLite below.
             self.generation = generation
         with self.store.connect() as db:
-            rows = db.execute("SELECT event_id,text_embedding FROM events WHERE text_embedding IS NOT NULL ORDER BY event_id").fetchall()
-        ids = {r['event_id'] for r in rows}
+            ids = {r['event_id'] for r in db.execute(
+                "SELECT event_id FROM events WHERE text_embedding IS NOT NULL"
+            )}
         existing = set(faiss.vector_to_array(self.index.id_map).tolist()) if self.index is not None else set()
         changed = False
         if self.index is None or not existing.issubset(ids):
@@ -46,11 +47,20 @@ class Search:
             self.index = faiss.IndexIDMap2(base)
             existing = set()
             changed = True
-        missing = [r for r in rows if r['event_id'] not in existing]
-        if missing:
-            vectors = np.stack([np.frombuffer(r['text_embedding'], dtype=np.float32) for r in missing])
-            self.index.add_with_ids(vectors, np.array([r['event_id'] for r in missing], dtype=np.int64))
-            changed = True
+        missing = sorted(ids - existing)
+        # Load only new vectors, in bounded batches. Warm queries reconcile IDs
+        # without transferring every embedding BLOB from SQLite.
+        with self.store.connect() as db:
+            for offset in range(0, len(missing), 500):
+                batch = missing[offset:offset + 500]
+                placeholders = ','.join('?' for _ in batch)
+                rows = db.execute(
+                    f"SELECT event_id,text_embedding FROM events WHERE event_id IN ({placeholders}) ORDER BY event_id",
+                    batch,
+                ).fetchall()
+                vectors = np.stack([np.frombuffer(r['text_embedding'], dtype=np.float32) for r in rows])
+                self.index.add_with_ids(vectors, np.array([r['event_id'] for r in rows], dtype=np.int64))
+                changed = True
         if changed:
             temp = self.store.root / 'vectors.tmp'
             faiss.write_index(self.index, str(temp))
